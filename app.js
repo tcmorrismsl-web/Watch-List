@@ -868,6 +868,7 @@ function renderHeader(){
   const total = Object.keys(st.items).length;
   const {c, hrs} = counts();
   $("gear").hidden = !st.mode;
+  $("holidayBtn").hidden = !st.mode || !holidaySeason();
   $("stats").textContent = !ok || !st.ready ? "" : total ? `${total} titles · ${hrs.toLocaleString()} hrs watched` : "No titles yet";
   const sw = $("listsw");
   sw.hidden = !(st.mode==="cloud" && st.user);
@@ -1087,6 +1088,9 @@ function forYouHTML(){
     <div class="row"><div class="seg" role="group" aria-label="Show me">${kinds.map(([k,l])=>`<button class="chipbtn" data-action="kind" data-k="${k}" aria-pressed="${p.kind===k}">${l}</button>`).join("")}</div>
     <label class="check" for="recent"><input type="checkbox" id="recent" ${p.recent?"checked":""}>Favor recent releases</label></div>
   </section>`;
+  html += `<section class="panel holiday-panel"><div class="row" style="justify-content:space-between"><div><h2>Christmas movies</h2>
+    <p class="lede">Every Christmas movie, most popular first, with where each one streams.</p></div>
+    <button class="btn primary" data-action="holiday">Browse</button></div></section>`;
   if (!tmdbKey()){
     return html + `<section class="panel"><h2>Picks for you</h2><p class="lede">Picks need a TMDB key. Add one in Settings.</p><div><button class="btn primary" data-action="settings">Open Settings</button></div></section>`;
   }
@@ -1147,9 +1151,96 @@ function renderSheet(){
   } else if (s.kind==="rate"){
     const it = st.lists[listOf(s.id)][s.id]; if (!it){ closeSheet(); return; }
     sheet.setAttribute("aria-label", "Rate " + it.title); sheet.innerHTML = rateSheetHTML(it);
+  } else if (s.kind==="holiday"){ sheet.setAttribute("aria-label", "Christmas movies"); sheet.innerHTML = holidayHTML(s);
   } else if (s.kind==="copy"){ sheet.setAttribute("aria-label", "Copy to Our list"); sheet.innerHTML = copySheetHTML(s);
   } else if (s.kind==="settings"){ sheet.setAttribute("aria-label", "Settings"); sheet.innerHTML = settingsHTML(s); }
   else { sheet.setAttribute("aria-label", "Add a title"); sheet.innerHTML = addHTML(s); }
+}
+/* ---------- holiday: every Christmas movie, most popular first ---------- */
+const XMAS_KEYWORD = 207317; // TMDB keyword "christmas"
+let xmasKw = null;
+async function christmasKeyword(){
+  if (xmasKw) return xmasKw;
+  try { const d = await tmdb("/search/keyword", {query:"christmas"}); const k = (d.results||[]).find(r => (r.name||"").toLowerCase()==="christmas"); xmasKw = k ? k.id : XMAS_KEYWORD; }
+  catch(e){ if (e.code==="badkey" || e.code==="nokey") throw e; xmasKw = XMAS_KEYWORD; }
+  return xmasKw;
+}
+function holidaySeason(){ const d = new Date(), m = d.getMonth(); return m===10 || m===11 || (m===0 && d.getDate()<=6); }
+const XMAS_TYPES = ["Family","Comedy","Romance","Animation","Drama","Fantasy","Music","Action","Horror"];
+function holidayHTML(s){
+  const mine = (st.profile.services||[]).filter(x => !["Cable / live TV","Rent or buy","In theaters"].includes(x));
+  const where = [["any","Anywhere"],["stream","Streaming"],...(mine.length ? [["mine","My services"]] : []),
+    ...SERVICE_CHOICES.filter(x => !["YouTube"].includes(x)).map(x => [x, x])];
+  let h = `<div class="sheet-head"><div><h2>Christmas movies</h2><p class="note" style="margin-top:4px">${s.total ? `${s.total.toLocaleString()} movies` : "Every Christmas movie"}, ranked by ${s.sort==="top" ? "rating" : s.sort==="new" ? "release date" : "popularity"}</p></div><button class="x" data-action="close-sheet" aria-label="Close">×</button></div>
+    <div class="field"><span class="lbl">Where</span><div class="scroller">${where.map(([k,l])=>`<button class="chipbtn" data-action="x-where" data-v="${esc(k)}" aria-pressed="${s.where===k}">${PLAT_COLOR[k] ? `<i class="sw" style="--c:${PLAT_COLOR[k]}"></i>` : ""}${esc(l)}</button>`).join("")}</div></div>
+    <div class="row">
+      <div class="grow"><select id="xType" aria-label="Kind of movie"><option value="">All kinds</option><option value="nohorror" ${s.xtype==="nohorror"?"selected":""}>All except horror</option>${XMAS_TYPES.map(g=>`<option value="${g}" ${s.xtype===g?"selected":""}>${g}</option>`).join("")}</select></div>
+      <div class="seg" role="group" aria-label="Sort">${[["pop","Popular"],["top","Top rated"],["new","Newest"]].map(([k,l])=>`<button class="chipbtn" data-action="x-sort" data-v="${k}" aria-pressed="${s.sort===k}">${l}</button>`).join("")}</div>
+    </div>`;
+  if (s.err) h += `<p class="err">${esc(s.err)}</p>`;
+  const rows = (s.results||[]).filter(r => !r.hide);
+  if (s.results && !rows.length && !s.loading) h += `<p class="note">No Christmas movies match that. Try Anywhere or another kind.</p>`;
+  h += `<div>${rows.map(r => {
+    const i = s.results.indexOf(r), ex = findExisting(r), ps = platsOf(r);
+    const where = r.platforms===undefined ? `<p class="note">Checking where to watch…</p>`
+      : ps.some(p => !["Rent or buy","In theaters"].includes(p)) ? svcBadges(r)
+      : ps.includes("Rent or buy") ? `<p class="note">Rent or buy only</p>` : `<p class="note">Not streaming in the US right now</p>`;
+    return `<div class="res"><span class="rank mono">${r.rank}</span>${poster(r)}<div class="body"><h3>${esc(r.title)}</h3>
+      <p class="meta">${[r.year, r.runtimeMin ? fmtRun(r.runtimeMin) : "", (r.genres||[]).slice(0,2).join(" / ")].filter(Boolean).join(" · ")}</p>
+      ${where}
+      <div class="acts">${ex ? `<button class="btn ghost" data-action="open" data-id="${ex.id}">On ${LIST_NAME[st.list]} · ${STATUS_LABEL[ex.status]}</button>${ex.status!=="want" ? rateRow(ex) : ""}`
+        : s.adding===i ? loading("Adding…")
+        : `<button class="btn" data-action="add-result" data-idx="${i}" data-status="want">Up next</button><button class="btn" data-action="add-result" data-idx="${i}" data-status="watched">Seen it</button>`}</div>
+    </div></div>`; }).join("")}</div>`;
+  if (s.loading) h += loading(s.results && s.results.length ? "Loading more…" : "Loading Christmas movies…");
+  else if (s.more) h += `<button class="btn" style="align-self:flex-start" data-action="x-more">Load more</button>`;
+  return h;
+}
+async function holidayLoad(s, append){
+  const page = append ? (s.page||0) + 1 : 1;
+  const reqId = s.reqId = (s.reqId||0) + 1;
+  s.loading = true; s.err = ""; if (!append){ s.results = []; s.page = 0; s.total = 0; } renderSheet();
+  try {
+    const kw = await christmasKeyword();
+    const params = {with_keywords: kw, language:"en-US", include_adult:"false", page};
+    if (s.sort==="top"){ params.sort_by = "vote_average.desc"; params["vote_count.gte"] = 150; }
+    else if (s.sort==="new"){ params.sort_by = "primary_release_date.desc"; params["primary_release_date.lte"] = todayISO(); }
+    else params.sort_by = "popularity.desc";
+    let ids = null;
+    if (s.where!=="any"){
+      const names = s.where==="stream" ? SERVICE_CHOICES.filter(x => !["Cable / live TV","Rent or buy","In theaters"].includes(x))
+        : s.where==="mine" ? (st.profile.services||[]) : [s.where];
+      ids = await providerIds(names);
+      Object.assign(params, {watch_region:"US", with_watch_providers: ids.join("|"), with_watch_monetization_types:"flatrate|free|ads"});
+    }
+    if (s.xtype && s.xtype!=="nohorror"){ const gq = await genreQuery("movie", [s.xtype]); if (gq) Object.assign(params, gq); }
+    if (s.xtype==="nohorror"){ const gq = await genreQuery("movie", ["Horror"]); if (gq) params.without_genres = gq.with_genres; }
+    const d = await tmdb("/discover/movie", params);
+    if (reqId !== s.reqId) return;
+    s.total = d.total_results || 0; s.page = page; s.more = page < Math.min(d.total_pages||1, 500);
+    const start = s.results.length;
+    const rows = (d.results||[]).filter(r => !s.results.some(x => x.tmdbId===r.id)).map((r,i) => ({tmdbId:r.id, type:"movie", title:r.title,
+      year: +((r.release_date||"").slice(0,4)) || null, poster:r.poster_path||"", rank: start + i + 1}));
+    s.results = s.results.concat(rows);
+    s.loading = false; renderSheet();
+    // Fill in where each one streams, a few at a time.
+    let n = 0;
+    await pool(rows, 6, async r => {
+      try {
+        const m = await details("movie", r.tmdbId);
+        Object.assign(r, {platforms:m.platforms, subIds:m.subIds, genres:m.genres, runtimeMin:m.runtimeMin, overview:m.overview});
+        if (ids && !(m.subIds||[]).some(x => ids.includes(x))) r.hide = true; // only for rent, or not on that service
+      } catch(e){ r.platforms = []; }
+      if (++n % 4 === 0 && reqId===s.reqId && st.sheet===s) renderSheet();
+    });
+    let rank = 0; s.results.forEach(r => { if (!r.hide) r.rank = ++rank; });
+  } catch(e){ if (reqId===s.reqId) s.err = tmdbErr(e); }
+  if (reqId === s.reqId){ s.loading = false; if (st.sheet===s) renderSheet(); }
+}
+function openHoliday(){
+  if (!tmdbKey()){ openSheet({kind:"settings"}); toast("Add a TMDB key to browse Christmas movies"); return; }
+  const s = {kind:"holiday", where:"any", sort:"pop", xtype:""};
+  openSheet(s); holidayLoad(s);
 }
 function resultsHTML(s, hideListed){
   const touched = s.touched || new Set();
@@ -1403,6 +1494,10 @@ const A = {
   "tab": el => { st.tab = el.dataset.tab; lsSet("wl.tab", st.tab); if (st.sheet) closeSheet(); render(true); window.scrollTo({top:0}); },
   "list": el => { st.list = el.dataset.l; lsSet("wl.list", st.list); st.cat = ""; st.plat = ""; lsSet("wl.cat",""); lsSet("wl.plat",""); render(true); window.scrollTo({top:0}); },
   "settings": () => openSheet({kind:"settings"}),
+  "holiday": () => openHoliday(),
+  "x-where": el => { st.sheet.where = el.dataset.v; holidayLoad(st.sheet); },
+  "x-sort": el => { st.sheet.sort = el.dataset.v; holidayLoad(st.sheet); },
+  "x-more": () => holidayLoad(st.sheet, true),
   "open-add": el => {
     openSheet({kind:"add", mode: tmdbKey() ? (el.dataset.mode||"search") : "manual"});
     if (st.sheet.mode==="browse"){ browseHTML(st.sheet); browse(st.sheet); } else focusFirst();
@@ -1684,6 +1779,7 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   const t = e.target;
+  if (t.id==="xType" && st.sheet){ st.sheet.xtype = t.value; t.blur(); holidayLoad(st.sheet); return; }
   if (t.id==="bCat" && st.sheet){ st.sheet.bcat = t.value; t.blur(); browse(st.sheet); return; }
   if (t.id==="bHide" && st.sheet){ st.sheet.bhide = t.checked; renderSheet(); return; }
   if (t.id==="recent"){ st.profile.recent = t.checked; backend.saveProfile(); tasteChanged(); }
